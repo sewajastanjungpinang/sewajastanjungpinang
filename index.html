@@ -206,11 +206,11 @@ input,select{font-size:18px;min-height:56px;padding:12px 14px;border:1.5px solid
 <script>
 {
 // ===== GANTI dengan URL Web App dari Apps Script (berakhiran /exec) =====
-const API_URL = "https://script.google.com/macros/s/AKfycbyR3CwYHgBfM1TyzL6ETACdwYXcpt_nVcGQ8dvSGRDzgMoIGqkKszZJRWosfPcJyZ9bCg/exec";
+const API_URL = "TEMPEL_URL_WEB_APP_DI_SINI";
 // =======================================================================
 
 const DEF = {items:[{n:"Jas hitam",h:40000},{n:"Celana",h:35000},{n:"Rok",h:35000},{n:"Dasi",h:10000},{n:"Vest",h:30000},{n:"Kemeja",h:30000}],jam:"20:00",dendaPct:50};
-const S = {rows:[], cfg:DEF, tab:"hari", qty:{}, ktp:null, ambilFoto:null, bayar:"DP 50%", metode:"Cash", mkMetode:"Cash", kembaliId:null, loaded:false, pin:""};
+const S = {rows:[], cfg:DEF, tab:"hari", qty:{}, ktp:null, ambilFoto:null, bayar:"DP 50%", metode:"Cash", mkMetode:"Cash", kembaliId:null, loaded:false, pin:"", queue:[]};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 const rp = n => "Rp" + Math.round(Number(n)||0).toLocaleString("id-ID");
@@ -226,13 +226,16 @@ const jamTxt = j => String(j||"20:00").replace(":",".");
 const waNum = hp => { let d = String(hp||"").replace(/\D/g,""); if(d.startsWith("0")) d = "62"+d.slice(1); else if(d.startsWith("8")) d = "62"+d; return d; };
 const waUrl = (hp, t) => "https://wa.me/" + waNum(hp) + "?text=" + encodeURIComponent(t);
 const driveId = u => (String(u||"").match(/[-\w]{25,}/) || [])[0] || "";
-const imgSrc = r => { const id = driveId(r.fotoAmbil); return id ? "https://drive.google.com/thumbnail?id=" + id + "&sz=w300" : ""; };
+const imgSrc = r => { if(r.fotoLocal) return r.fotoLocal; const id = driveId(r.fotoAmbil); return id ? "https://drive.google.com/thumbnail?id=" + id + "&sz=w300" : ""; };
 const toast = t => { const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(()=>el.classList.remove("show"), 2800); };
 const deadline = r => new Date(r.kembali + "T" + (r.jam || "20:00"));
 function telat(r, now){ const ms = (now||new Date()) - deadline(r); return ms > 0 ? Math.ceil(ms/864e5) : 0; }
 function denda(r, now){ return telat(r, now) * Math.round((r.hargaHari||0) * (S.cfg.dendaPct/100)); }
 const itemsTxt = r => r.itemsTxt || (r.items||[]).map(i => `${i.n}${i.q>1?" ×"+i.q:""}`).join(", ");
 const store = { get(k){ try { return localStorage.getItem(k) || ""; } catch(_) { return ""; } }, set(k,v){ try { localStorage.setItem(k,v); } catch(_) {} } };
+
+const pendingRows = () => S.queue.map(q => Object.assign({}, q.p, {id:q.tmp, status:"disewa", pending:true, fotoLocal:q.p.fotoAmbil}));
+const allRows = () => pendingRows().concat(S.rows);
 
 /* ---------- sambungan ke Google Sheets (Apps Script) ---------- */
 async function api(action, data){
@@ -272,7 +275,7 @@ function askPin(wrong){
 function pinMasuk(){
   const v = $("pinIn").value.trim(); if(!v){ $("pinErr").textContent = "PIN belum diisi."; return; }
   S.pin = v; store.set("sewaPin", v); $("mPin").classList.remove("open");
-  $("hariList").innerHTML = `<p class="note">Memuat data…</p>`; load();
+  $("hariList").innerHTML = `<p class="note">Memuat data…</p>`; load(); kirimAntrian();
 }
 $("pinOk").addEventListener("click", pinMasuk);
 $("pinIn").addEventListener("keydown", e => { if(e.key === "Enter") pinMasuk(); });
@@ -287,12 +290,15 @@ function cardHari(r, now){
   const msg = late
     ? `Halo Kak ${r.nama}, jas yang disewa (${itemsTxt(r)}) sudah lewat batas pengembalian, ${tglPanjang(r.kembali)} jam ${jamTxt(r.jam)}. Sesuai ketentuan ada denda ${rp(denda(r, now))} (${t} hari × ${S.cfg.dendaPct}% harga sewa per hari). Mohon segera dikembalikan ya. Makasih!`
     : `Halo Kak ${r.nama}! MinJas mau ngingetin, jas yang disewa (${itemsTxt(r)}) dikembalikan hari ini maksimal jam ${jamTxt(r.jam)} ya. Ditunggu, makasih!`;
+  if(r.pending) return `<article class="card">${ph}<div><p class="nm">${esc(r.nama)}</p><p class="meta">${esc(itemsTxt(r))} · ukuran <b>${esc(r.ukuran)}</b></p><p class="meta">HP ${esc(r.hp)}</p><span class="dl">Sedang dikirim ke spreadsheet…</span></div></article>`;
   return `<article class="card${late?" late":""}">${ph}<div><p class="nm">${esc(r.nama)}</p><p class="meta">${esc(itemsTxt(r))} · ukuran <b>${esc(r.ukuran)}</b></p><p class="meta">HP ${esc(r.hp)}</p><span class="dl">${esc(late ? status : batas)}</span></div><div class="acts"><a class="btn wa" href="${waUrl(r.hp, msg + "\n\nSewa Jas Tanjungpinang")}" target="_blank" rel="noopener">${late ? "Kirim info denda (WA)" : "Ingatkan via WhatsApp"}</a><button class="btn ok" type="button" data-kembali="${esc(r.id)}">Sudah kembali</button></div></article>`;
 }
 
 function renderHari(){
   const now = new Date(), t = today();
-  const list = S.rows.filter(r => r.status !== "kembali" && r.kembali <= t).sort((a,b) => deadline(a) - deadline(b));
+  const failed = S.queue.filter(q => q.gagal).length;
+  $("syncWarn").innerHTML = failed && !sending ? `<div class="warn"><p>${failed} data belum terkirim ke spreadsheet.</p><button class="btn ok sm" type="button" id="syncBtn">Kirim ulang</button></div>` : "";
+  const list = allRows().filter(r => r.status !== "kembali" && r.kembali <= t).sort((a,b) => deadline(a) - deadline(b));
   $("nHari").textContent = list.length;
   if(!S.loaded) return;
   const late = list.filter(r => telat(r, now) > 0).length;
@@ -301,15 +307,16 @@ function renderHari(){
 }
 
 function renderCari(){
-  const aktif = S.rows.filter(r => r.status !== "kembali");
+  const rowsAll = allRows();
+  const aktif = rowsAll.filter(r => r.status !== "kembali");
   $("nAktif").textContent = aktif.length;
   if(!S.loaded){ $("cariList").innerHTML = `<p class="note">Memuat data…</p>`; return; }
   const q = $("cari").value.trim().toLowerCase();
-  const list = q ? S.rows.filter(r => (r.nama||"").toLowerCase().includes(q)) : aktif;
+  const list = q ? rowsAll.filter(r => (r.nama||"").toLowerCase().includes(q)) : aktif;
   if(!list.length){ $("cariList").innerHTML = `<p class="empty">${q ? "Nama tidak ditemukan." : "Belum ada yang sedang menyewa."}</p>`; return; }
   const now = new Date();
   $("cariList").innerHTML = list.slice(0,60).map(r => {
-    const st = r.status==="kembali" ? `<span class="pill done">Sudah kembali</span>` : telat(r, now) ? `<span class="pill late">Terlambat</span>` : `<span class="pill on">Disewa</span>`;
+    const st = r.pending ? `<span class="pill on">Sedang dikirim…</span>` : r.status==="kembali" ? `<span class="pill done">Sudah kembali</span>` : telat(r, now) ? `<span class="pill late">Terlambat</span>` : `<span class="pill on">Disewa</span>`;
     return `<div class="row"><p class="nm">${esc(r.nama)}${st}</p><a class="btn wa sm" href="${waUrl(r.hp, `Halo Kak ${r.nama}! Ini MinJas dari Sewa Jas Tanjungpinang.`)}" target="_blank" rel="noopener">WhatsApp ${esc(r.hp)}</a><p class="meta">${esc(itemsTxt(r))} · ukuran <b>${esc(r.ukuran)}</b></p><p class="meta">Ambil ${esc(tglPendek(r.ambil))} · kembali ${esc(tglPendek(r.kembali))} jam ${esc(jamTxt(r.jam))}</p></div>`;
   }).join("");
 }
@@ -369,7 +376,7 @@ function resetForm(){
 function shrink(file){
   return new Promise((res, rej) => {
     const img = new Image(), u = URL.createObjectURL(file);
-    img.onload = () => { const m = 1200, sc = Math.min(1, m/Math.max(img.width,img.height)); const c = document.createElement("canvas"); c.width = Math.round(img.width*sc); c.height = Math.round(img.height*sc); c.getContext("2d").drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? res(b) : rej(new Error("foto")), "image/jpeg", .8); };
+    img.onload = () => { const m = 1000, sc = Math.min(1, m/Math.max(img.width,img.height)); const c = document.createElement("canvas"); c.width = Math.round(img.width*sc); c.height = Math.round(img.height*sc); c.getContext("2d").drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? res(b) : rej(new Error("foto")), "image/jpeg", .72); };
     img.onerror = () => { URL.revokeObjectURL(u); rej(new Error("foto")); };
     img.src = u;
   });
@@ -397,14 +404,35 @@ $("f").addEventListener("submit", async e => {
   if(!a || !k || k <= a) return fail("Tanggal kembali harus setelah tanggal ambil.");
   if(!S.ktp) return fail("Foto KTP/SIM belum diambil.");
   if(!S.ambilFoto) return fail("Foto pengambilan belum diambil.");
-  err.textContent = ""; btn.disabled = true; btn.textContent = "Menyimpan… (tunggu sebentar)";
+  err.textContent = ""; btn.disabled = true; btn.textContent = "Menyimpan…";
   try {
     const [fk, fa] = await Promise.all([toDataUrl(S.ktp), toDataUrl(S.ambilFoto)]);
-    await api("add", {nama, hp, itemsTxt:itemsTxt({items:h.items}), ukuran:$("ukuran").value, ambil:a, kembali:k, jam, hari:h.hari, hargaHari:h.hargaHari, total:h.total, bayar:S.bayar, dibayar:h.dibayar, metode:S.metode, fotoKtp:fk, fotoAmbil:fa});
-    toast("Tersimpan & masuk spreadsheet!"); resetForm(); setTab("hari"); load(true);
-  } catch(x) { fail(errMsg(x)); }
+    const tmp = "T" + Date.now() + Math.floor(Math.random()*1000);
+    S.queue.push({tmp, p:{reqId:tmp, nama, hp, itemsTxt:itemsTxt({items:h.items}), ukuran:$("ukuran").value, ambil:a, kembali:k, jam, hari:h.hari, hargaHari:h.hargaHari, total:h.total, bayar:S.bayar, dibayar:h.dibayar, metode:S.metode, fotoKtp:fk, fotoAmbil:fa, dibuat:new Date().toISOString()}});
+    saveQueue();
+    toast("Tersimpan! Sedang dikirim ke spreadsheet…"); resetForm(); setTab("hari"); kirimAntrian();
+  } catch(_) { fail("Foto tidak terbaca. Coba ambil foto lagi."); }
   finally { btn.disabled = false; btn.textContent = "Simpan"; }
 });
+
+/* ---------- antrian kirim (supaya tidak perlu menunggu) ---------- */
+let sending = false;
+function saveQueue(){ try { localStorage.setItem("sewaAntrian", JSON.stringify(S.queue)); } catch(_) {} }
+function loadQueue(){ try { S.queue = JSON.parse(localStorage.getItem("sewaAntrian") || "[]") || []; } catch(_) { S.queue = []; } }
+async function kirimAntrian(){
+  if(sending || !S.queue.length || !S.pin) return;
+  sending = true; render();
+  let sukses = 0, gagal = null;
+  while(S.queue.length){
+    const q = S.queue[0];
+    try { await api("add", q.p); S.queue.shift(); saveQueue(); sukses++; }
+    catch(x) { gagal = x; for(const it of S.queue) it.gagal = true; saveQueue(); break; }
+  }
+  sending = false;
+  if(sukses) toast(sukses > 1 ? `${sukses} data masuk spreadsheet ✓` : "Masuk spreadsheet ✓");
+  if(gagal) toast("Belum terkirim. " + errMsg(gagal));
+  await load(true); render();
+}
 
 /* ---------- jas kembali ---------- */
 function openKembali(id){
@@ -430,6 +458,7 @@ $("mkOk").addEventListener("click", async () => {
 const closeModals = () => { for(const m of document.querySelectorAll(".modal:not(#mPin)")) m.classList.remove("open"); };
 document.addEventListener("click", e => {
   const k = e.target.closest("[data-kembali]"); if(k){ openKembali(k.dataset.kembali); return; }
+  if(e.target.id === "syncBtn"){ e.target.disabled = true; e.target.textContent = "Mengirim…"; kirimAntrian(); return; }
   if(e.target.closest("[data-close]") || (e.target.classList.contains("modal") && e.target.id !== "mPin")) closeModals();
 });
 document.addEventListener("keydown", e => { if(e.key==="Escape") closeModals(); });
@@ -461,12 +490,13 @@ function applyCfg(c){
 
 /* ---------- mulai ---------- */
 applyCfg(DEF); resetForm();
-setInterval(() => { if(S.loaded && S.tab !== "baru" && !document.querySelector(".modal.open")) load(true); }, 60000);
+setInterval(() => { if(S.loaded && S.tab !== "baru" && !document.querySelector(".modal.open")){ if(S.queue.length) kirimAntrian(); else load(true); } }, 60000);
 document.addEventListener("visibilitychange", () => { if(!document.hidden && S.loaded) load(true); });
+loadQueue();
 S.pin = store.get("sewaPin");
 if(!/^https:\/\/script\.google\.com\//.test(API_URL)) $("hariList").innerHTML = `<p class="note">${esc(errMsg({code:"nourl"}))}</p>`;
 else if(!S.pin) askPin(false);
-else load();
+else { load(); kirimAntrian(); }
 }
 </script>
 </body>
