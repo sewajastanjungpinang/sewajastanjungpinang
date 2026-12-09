@@ -191,21 +191,32 @@ input,select{font-size:18px;min-height:56px;padding:12px 14px;border:1.5px solid
   </div>
 </div>
 
+<div class="modal" id="mPin" role="dialog" aria-modal="true" aria-labelledby="mpT">
+  <div class="box">
+    <h2 id="mpT">Masukkan PIN</h2>
+    <p style="color:var(--muted)">Cukup sekali di HP ini.</p>
+    <input id="pinIn" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN">
+    <p class="err" id="pinErr"></p>
+    <button class="btn ok full" id="pinOk" type="button">Masuk</button>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status"></div>
 
 <script>
 {
-const SHEET_ID = "1ZkjzRFUGBaBmGJ44DPrZe0X9Gm5I_StxpjoylyIE3V4";
-const GS = "Google Sheets";
+// ===== GANTI dengan URL Web App dari Apps Script (berakhiran /exec) =====
+const API_URL = "TEMPEL_URL_WEB_APP_DI_SINI";
+// =======================================================================
+
 const DEF = {items:[{n:"Jas hitam",h:40000},{n:"Celana",h:35000},{n:"Rok",h:35000},{n:"Dasi",h:10000},{n:"Vest",h:30000},{n:"Kemeja",h:30000}],jam:"20:00",dendaPct:50};
-const S = {rows:[], cfg:DEF, tab:"hari", db:null, assets:null, mcp:null, qty:{}, ktp:null, ambilFoto:null, bayar:"DP 50%", metode:"Cash", mkMetode:"Cash", kembaliId:null, loaded:false};
+const S = {rows:[], cfg:DEF, tab:"hari", qty:{}, ktp:null, ambilFoto:null, bayar:"DP 50%", metode:"Cash", mkMetode:"Cash", kembaliId:null, loaded:false, pin:""};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 const rp = n => "Rp" + Math.round(Number(n)||0).toLocaleString("id-ID");
 const num = v => Number(String(v||"").replace(/[^\d]/g,"")) || 0;
 const pad = n => String(n).padStart(2,"0");
 const iso = d => d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
-const stamp = d => iso(d)+" "+pad(d.getHours())+":"+pad(d.getMinutes());
 const addDays = (s,n) => { const d = new Date(s+"T00:00"); d.setDate(d.getDate()+n); return iso(d); };
 const diff = (a,b) => Math.round((new Date(b+"T00:00") - new Date(a+"T00:00"))/864e5);
 const today = () => iso(new Date());
@@ -214,37 +225,63 @@ const tglPendek = s => s ? new Date(s+"T00:00").toLocaleDateString("id-ID",{day:
 const jamTxt = j => String(j||"20:00").replace(":",".");
 const waNum = hp => { let d = String(hp||"").replace(/\D/g,""); if(d.startsWith("0")) d = "62"+d.slice(1); else if(d.startsWith("8")) d = "62"+d; return d; };
 const waUrl = (hp, t) => "https://wa.me/" + waNum(hp) + "?text=" + encodeURIComponent(t);
-const imgSrc = r => r.fotoAmbil ? "/_blob/"+encodeURIComponent(r.fotoAmbil) : r.fotoKtp ? "/_blob/"+encodeURIComponent(r.fotoKtp) : "";
+const driveId = u => (String(u||"").match(/[-\w]{25,}/) || [])[0] || "";
+const imgSrc = r => { const id = driveId(r.fotoAmbil); return id ? "https://drive.google.com/thumbnail?id=" + id + "&sz=w300" : ""; };
 const toast = t => { const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(()=>el.classList.remove("show"), 2800); };
 const deadline = r => new Date(r.kembali + "T" + (r.jam || "20:00"));
 function telat(r, now){ const ms = (now||new Date()) - deadline(r); return ms > 0 ? Math.ceil(ms/864e5) : 0; }
 function denda(r, now){ return telat(r, now) * Math.round((r.hargaHari||0) * (S.cfg.dendaPct/100)); }
-const itemsTxt = r => (r.items||[]).map(i => `${i.n}${i.q>1?" ×"+i.q:""}`).join(", ");
+const itemsTxt = r => r.itemsTxt || (r.items||[]).map(i => `${i.n}${i.q>1?" ×"+i.q:""}`).join(", ");
+const store = { get(k){ try { return localStorage.getItem(k) || ""; } catch(_) { return ""; } }, set(k,v){ try { localStorage.setItem(k,v); } catch(_) {} } };
 
-function mcpMsg(e){
-  const c = e && e.code;
-  if(c==="server_not_connected"||c==="selection_required") return "Google Sheets belum disambungkan di akun Claude ini (Settings → Connectors).";
-  if(c==="needs_reauth") return "Sambungkan ulang Google Sheets di claude.ai Settings → Connectors.";
-  if(c==="approval_required"||c==="not_in_manifest"||c==="consent_required") return "Akses Google Sheets belum diizinkan untuk halaman ini.";
-  if(c==="tool_error") return "Spreadsheet menolak data. Pastikan akun Google ini punya akses edit.";
-  return "Belum bisa terhubung ke spreadsheet. Coba lagi nanti.";
+/* ---------- sambungan ke Google Sheets (Apps Script) ---------- */
+async function api(action, data){
+  if(!/^https:\/\/script\.google\.com\//.test(API_URL)) throw {code:"nourl"};
+  let res, j;
+  try { res = await fetch(API_URL, {method:"POST", body:JSON.stringify(Object.assign({action, pin:S.pin}, data||{}))}); }
+  catch(_) { throw {code:"net"}; }
+  try { j = await res.json(); } catch(_) { throw {code:"server"}; }
+  if(!j.ok){ if(j.error === "pin"){ askPin(true); throw {code:"pin"}; } throw {code:"server", msg:j.error}; }
+  return j;
 }
-async function append(tab, row){
-  if(!S.mcp) throw {code:"server_not_connected"};
-  await S.mcp.callTool(GS, "append_values", {spreadsheetId:SHEET_ID, range:tab+"!A1", values:[row]});
+function errMsg(x){
+  const c = x && x.code;
+  if(c === "nourl") return "Alamat server (API_URL) belum diisi di index.html.";
+  if(c === "net") return "Gagal tersambung. Cek internet lalu coba lagi.";
+  if(c === "pin") return "PIN salah. Masukkan PIN yang benar.";
+  return "Gagal: " + ((x && x.msg) || "server tidak menjawab, coba lagi.");
 }
-const sewaRow = r => [r.id, r.dibuat ? stamp(new Date(r.dibuat)) : "", r.nama, "'"+r.hp, itemsTxt(r), r.ukuran, r.ambil, r.kembali, r.jam, r.hari, r.hargaHari, r.bayar, r.dibayar, r.metode, r.urlKtp||"", r.urlAmbil||""];
-const kembaliRow = r => [r.id, r.nama, r.dikembalikan ? stamp(new Date(r.dikembalikan)) : "", r.kembali+" "+r.jam, r.telat||0, r.denda||0, r.bayarKembali||0, r.metodeKembali||""];
+let loading = false;
+async function load(silent){
+  if(loading) return; loading = true;
+  try {
+    const j = await api("list");
+    S.rows = (j.rows||[]).sort((a,b) => (b.dibuat||"").localeCompare(a.dibuat||""));
+    S.loaded = true; applyCfg(j.cfg);
+  } catch(x) {
+    if(!S.loaded) $("hariList").innerHTML = `<p class="note">${esc(errMsg(x))}</p>`;
+    else if(!silent) toast(errMsg(x));
+  } finally { loading = false; }
+}
 
-async function syncOne(r){
-  const ref = S.db.collection("sewa").doc(r.id);
-  if(!r.sheetSewa){ await append("'Data Sewa'", sewaRow(r)); await ref.update({sheetSewa:true}); }
-  if(r.status==="kembali" && !r.sheetKembali){ await append("Pengembalian", kembaliRow(r)); await ref.update({sheetKembali:true}); }
+function askPin(wrong){
+  S.pin = ""; store.set("sewaPin","");
+  $("pinErr").textContent = wrong ? "PIN salah, coba lagi." : "";
+  $("pinIn").value = ""; $("mPin").classList.add("open"); setTimeout(()=>$("pinIn").focus(), 50);
 }
+function pinMasuk(){
+  const v = $("pinIn").value.trim(); if(!v){ $("pinErr").textContent = "PIN belum diisi."; return; }
+  S.pin = v; store.set("sewaPin", v); $("mPin").classList.remove("open");
+  $("hariList").innerHTML = `<p class="note">Memuat data…</p>`; load();
+}
+$("pinOk").addEventListener("click", pinMasuk);
+$("pinIn").addEventListener("keydown", e => { if(e.key === "Enter") pinMasuk(); });
 
+/* ---------- tampilan ---------- */
 function cardHari(r, now){
   const t = telat(r, now), late = t > 0;
-  const ph = imgSrc(r) ? `<img class="ph" src="${imgSrc(r)}" alt="Foto ${esc(r.nama)}">` : `<span class="ph">Tanpa foto</span>`;
+  const src = imgSrc(r);
+  const ph = src ? `<img class="ph" src="${esc(src)}" alt="Foto ${esc(r.nama)}" onerror="this.outerHTML='<span class=&quot;ph&quot;>Tanpa foto</span>'">` : `<span class="ph">Tanpa foto</span>`;
   const batas = r.kembali === today() ? `Hari ini, maks. jam ${jamTxt(r.jam)}` : `${tglPendek(r.kembali)}, jam ${jamTxt(r.jam)}`;
   const status = late ? `Terlambat ${t} hari · denda ${rp(denda(r, now))}` : `Batas: ${batas}`;
   const msg = late
@@ -257,8 +294,6 @@ function renderHari(){
   const now = new Date(), t = today();
   const list = S.rows.filter(r => r.status !== "kembali" && r.kembali <= t).sort((a,b) => deadline(a) - deadline(b));
   $("nHari").textContent = list.length;
-  const unsynced = S.rows.filter(r => !r.sheetSewa || (r.status==="kembali" && !r.sheetKembali));
-  $("syncWarn").innerHTML = unsynced.length && S.loaded ? `<div class="warn"><p>${unsynced.length} data belum masuk spreadsheet.</p><button class="btn ok sm" type="button" id="syncBtn">Kirim sekarang</button></div>` : "";
   if(!S.loaded) return;
   const late = list.filter(r => telat(r, now) > 0).length;
   $("hariList").innerHTML = `<div class="head"><h2>Kembali hari ini</h2><span>${list.length} orang${late ? ` · ${late} terlambat` : ""}</span></div>` +
@@ -275,8 +310,7 @@ function renderCari(){
   const now = new Date();
   $("cariList").innerHTML = list.slice(0,60).map(r => {
     const st = r.status==="kembali" ? `<span class="pill done">Sudah kembali</span>` : telat(r, now) ? `<span class="pill late">Terlambat</span>` : `<span class="pill on">Disewa</span>`;
-    const sync = !r.sheetSewa || (r.status==="kembali" && !r.sheetKembali) ? `<p class="sync">Belum masuk spreadsheet</p>` : "";
-    return `<div class="row"><p class="nm">${esc(r.nama)}${st}</p><a class="btn wa sm" href="${waUrl(r.hp, `Halo Kak ${r.nama}! Ini MinJas dari Sewa Jas Tanjungpinang.`)}" target="_blank" rel="noopener">WhatsApp ${esc(r.hp)}</a><p class="meta">${esc(itemsTxt(r))} · ukuran <b>${esc(r.ukuran)}</b></p><p class="meta">Ambil ${esc(tglPendek(r.ambil))} · kembali ${esc(tglPendek(r.kembali))} jam ${esc(jamTxt(r.jam))}</p>${sync}</div>`;
+    return `<div class="row"><p class="nm">${esc(r.nama)}${st}</p><a class="btn wa sm" href="${waUrl(r.hp, `Halo Kak ${r.nama}! Ini MinJas dari Sewa Jas Tanjungpinang.`)}" target="_blank" rel="noopener">WhatsApp ${esc(r.hp)}</a><p class="meta">${esc(itemsTxt(r))} · ukuran <b>${esc(r.ukuran)}</b></p><p class="meta">Ambil ${esc(tglPendek(r.ambil))} · kembali ${esc(tglPendek(r.kembali))} jam ${esc(jamTxt(r.jam))}</p></div>`;
   }).join("");
 }
 
@@ -287,9 +321,11 @@ function setTab(t){
   for(const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab===t));
   for(const v of ["hari","baru","cari"]) $("v-"+v).hidden = v!==t;
   render(); window.scrollTo(0,0);
+  if(S.loaded && t !== "baru") load(true);
 }
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if(b) setTab(b.dataset.tab); });
 
+/* ---------- form sewa baru ---------- */
 function renderPL(){
   $("pl").innerHTML = S.cfg.items.map((it,i) => { const q = S.qty[it.n]||0; return `<div class="it${q?" on":""}"><div><b>${esc(it.n)}</b><span>${rp(it.h)} / hari</span></div><div class="qty"><button type="button" data-q="${i}" data-d="-1" aria-label="Kurangi ${esc(it.n)}">−</button><output>${q}</output><button type="button" data-q="${i}" data-d="1" aria-label="Tambah ${esc(it.n)}">+</button></div></div>`; }).join("");
 }
@@ -333,11 +369,12 @@ function resetForm(){
 function shrink(file){
   return new Promise((res, rej) => {
     const img = new Image(), u = URL.createObjectURL(file);
-    img.onload = () => { const m = 1400, sc = Math.min(1, m/Math.max(img.width,img.height)); const c = document.createElement("canvas"); c.width = Math.round(img.width*sc); c.height = Math.round(img.height*sc); c.getContext("2d").drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? res(b) : rej(new Error("foto")), "image/jpeg", .82); };
+    img.onload = () => { const m = 1200, sc = Math.min(1, m/Math.max(img.width,img.height)); const c = document.createElement("canvas"); c.width = Math.round(img.width*sc); c.height = Math.round(img.height*sc); c.getContext("2d").drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? res(b) : rej(new Error("foto")), "image/jpeg", .8); };
     img.onerror = () => { URL.revokeObjectURL(u); rej(new Error("foto")); };
     img.src = u;
   });
 }
+const toDataUrl = blob => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
 function camera(inputId, prevId, camId, key){
   $(inputId).addEventListener("change", async e => {
     const f = e.target.files && e.target.files[0]; if(!f) return;
@@ -360,25 +397,16 @@ $("f").addEventListener("submit", async e => {
   if(!a || !k || k <= a) return fail("Tanggal kembali harus setelah tanggal ambil.");
   if(!S.ktp) return fail("Foto KTP/SIM belum diambil.");
   if(!S.ambilFoto) return fail("Foto pengambilan belum diambil.");
-  if(!S.db || !S.assets) return fail("Belum tersambung ke penyimpanan. Buka ulang halaman ini.");
-  err.textContent = ""; btn.disabled = true;
+  err.textContent = ""; btn.disabled = true; btn.textContent = "Menyimpan… (tunggu sebentar)";
   try {
-    btn.textContent = "Mengunggah foto…";
-    const up1 = await S.assets.upload(S.ktp), up2 = await S.assets.upload(S.ambilFoto);
-    btn.textContent = "Menyimpan…";
-    const ref = S.db.collection("sewa").doc();
-    const r = {nama, hp, items:h.items, ukuran:$("ukuran").value, ambil:a, kembali:k, jam, hari:h.hari, hargaHari:h.hargaHari, total:h.total, bayar:S.bayar, dibayar:h.dibayar, metode:S.metode, fotoKtp:up1.id, fotoAmbil:up2.id, urlKtp:up1.url||"", urlAmbil:up2.url||"", status:"disewa", dibuat:new Date().toISOString(), sheetSewa:false};
-    await ref.set(r);
-    btn.textContent = "Mengirim ke spreadsheet…";
-    let pesan = "Tersimpan & masuk spreadsheet!";
-    try { await append("'Data Sewa'", sewaRow(Object.assign({id:ref.id}, r))); await ref.update({sheetSewa:true}); }
-    catch(x) { pesan = "Tersimpan. " + mcpMsg(x); }
-    toast(pesan); resetForm(); setTab("hari");
-  } catch(x) {
-    fail(x && x.code === "quota_exceeded" ? "Penyimpanan penuh. Hubungi Aliva." : "Gagal menyimpan. Cek internet lalu coba lagi.");
-  } finally { btn.disabled = false; btn.textContent = "Simpan"; }
+    const [fk, fa] = await Promise.all([toDataUrl(S.ktp), toDataUrl(S.ambilFoto)]);
+    await api("add", {nama, hp, itemsTxt:itemsTxt({items:h.items}), ukuran:$("ukuran").value, ambil:a, kembali:k, jam, hari:h.hari, hargaHari:h.hargaHari, total:h.total, bayar:S.bayar, dibayar:h.dibayar, metode:S.metode, fotoKtp:fk, fotoAmbil:fa});
+    toast("Tersimpan & masuk spreadsheet!"); resetForm(); setTab("hari"); load(true);
+  } catch(x) { fail(errMsg(x)); }
+  finally { btn.disabled = false; btn.textContent = "Simpan"; }
 });
 
+/* ---------- jas kembali ---------- */
 function openKembali(id){
   const r = S.rows.find(x=>x.id===id); if(!r) return;
   S.kembaliId = id; S.mkMetode = "Cash"; setSeg("segMk","Cash");
@@ -389,36 +417,25 @@ function openKembali(id){
   $("mKembali").classList.add("open");
 }
 $("mkOk").addEventListener("click", async () => {
-  const r = S.rows.find(x=>x.id===S.kembaliId), b = $("mkOk"); if(!r || !S.db) return;
+  const r = S.rows.find(x=>x.id===S.kembaliId), b = $("mkOk"); if(!r) return;
   const now = new Date(), t = telat(r, now), d = denda(r, now), sisa = Math.max(0,(r.total||0)-(r.dibayar||0));
-  const upd = {status:"kembali", dikembalikan:now.toISOString(), telat:t, denda:d, bayarKembali:sisa+d, metodeKembali:sisa+d ? S.mkMetode : "", sheetKembali:false};
-  b.disabled = true;
+  b.disabled = true; b.textContent = "Menyimpan…";
   try {
-    const ref = S.db.collection("sewa").doc(r.id);
-    await ref.update(upd);
-    let pesan = "Tercatat sudah kembali";
-    try { await append("Pengembalian", kembaliRow(Object.assign({}, r, upd))); await ref.update({sheetKembali:true}); }
-    catch(x) { pesan += ". " + mcpMsg(x); }
-    $("mKembali").classList.remove("open"); toast(pesan);
-  } catch(_) { $("mkErr").textContent = "Gagal menyimpan, cek internet lalu coba lagi."; }
-  finally { b.disabled = false; }
+    await api("kembali", {id:r.id, nama:r.nama, batas:r.kembali+" "+r.jam, telat:t, denda:d, bayarKembali:sisa+d, metodeKembali:sisa+d ? S.mkMetode : ""});
+    r.status = "kembali"; $("mKembali").classList.remove("open"); toast("Tercatat sudah kembali"); render(); load(true);
+  } catch(x) { $("mkErr").textContent = errMsg(x); }
+  finally { b.disabled = false; b.textContent = "Ya, sudah kembali"; }
 });
 
-document.addEventListener("click", async e => {
+const closeModals = () => { for(const m of document.querySelectorAll(".modal:not(#mPin)")) m.classList.remove("open"); };
+document.addEventListener("click", e => {
   const k = e.target.closest("[data-kembali]"); if(k){ openKembali(k.dataset.kembali); return; }
-  if(e.target.id === "syncBtn"){
-    const b = e.target; b.disabled = true; b.textContent = "Mengirim…";
-    const list = S.rows.filter(r => !r.sheetSewa || (r.status==="kembali" && !r.sheetKembali));
-    let ok = 0, last = null;
-    for(const r of list){ try { await syncOne(r); ok++; } catch(x) { last = x; break; } }
-    toast(last ? `${ok} terkirim. ${mcpMsg(last)}` : "Semua data sudah masuk spreadsheet");
-    b.disabled = false; b.textContent = "Kirim sekarang"; return;
-  }
-  if(e.target.closest("[data-close]") || e.target.classList.contains("modal")) for(const m of document.querySelectorAll(".modal")) m.classList.remove("open");
+  if(e.target.closest("[data-close]") || (e.target.classList.contains("modal") && e.target.id !== "mPin")) closeModals();
 });
-document.addEventListener("keydown", e => { if(e.key==="Escape") for(const m of document.querySelectorAll(".modal")) m.classList.remove("open"); });
+document.addEventListener("keydown", e => { if(e.key==="Escape") closeModals(); });
 $("cari").addEventListener("input", renderCari);
 
+/* ---------- atur harga ---------- */
 let setRows = [];
 function drawSet(){ $("setItems").innerHTML = setRows.map((p,i)=>`<div class="two"><label for="sn${i}">Item<input id="sn${i}" value="${esc(p.n)}"></label><label for="sh${i}">Harga per hari (Rp)<input id="sh${i}" inputmode="numeric" value="${p.h ? p.h.toLocaleString("id-ID") : ""}"></label></div>`).join(""); }
 function readSet(){ setRows = setRows.map((_,i)=>({n:$("sn"+i).value.trim(), h:num($("sh"+i).value)})); }
@@ -428,9 +445,11 @@ $("setOk").addEventListener("click", async () => {
   readSet();
   const items = setRows.filter(p=>p.n && p.h);
   if(!items.length){ $("setErr").textContent = "Minimal satu item dengan harga."; return; }
-  if(!S.db){ $("setErr").textContent = "Belum tersambung ke penyimpanan."; return; }
   const cfg = {items, jam:$("cJam").value || "20:00", dendaPct:Math.min(100, num($("cDenda").value) || 50)};
-  try { await S.db.doc("config/harga").set(cfg); $("mSet").classList.remove("open"); toast("Harga disimpan"); } catch(_) { $("setErr").textContent = "Gagal menyimpan, coba lagi."; }
+  const b = $("setOk"); b.disabled = true;
+  try { await api("saveCfg", {cfg}); applyCfg(cfg); $("mSet").classList.remove("open"); toast("Harga disimpan"); }
+  catch(x) { $("setErr").textContent = errMsg(x); }
+  finally { b.disabled = false; }
 });
 
 function applyCfg(c){
@@ -440,23 +459,14 @@ function applyCfg(c){
   renderPL(); hitungForm(); render();
 }
 
+/* ---------- mulai ---------- */
 applyCfg(DEF); resetForm();
-setInterval(() => { if(S.loaded && S.tab === "hari" && !document.querySelector(".modal.open")) renderHari(); }, 60000);
-
-(async () => {
-  const timer = setTimeout(() => { if(!S.loaded) $("hariList").innerHTML = `<p class="note">Data belum bisa dimuat. Pastikan internet menyala dan sudah login.</p>`; }, 10000);
-  const db = window.claude && await window.claude.use("db");
-  if(!db){ clearTimeout(timer); $("hariList").innerHTML = `<p class="note">Halaman ini perlu dibuka dari akun yang sudah diundang supaya data bisa disimpan.</p>`; return; }
-  S.db = db;
-  try { S.assets = await window.claude.use("assets"); } catch(_) { S.assets = null; }
-  try { S.mcp = await window.claude.use("mcp"); } catch(_) { S.mcp = null; }
-  db.doc("config/harga").onSnapshot(s => applyCfg(s.exists ? s.data() : null), () => {});
-  db.collection("sewa").onSnapshot(s => {
-    clearTimeout(timer);
-    S.rows = s.docs.map(d => Object.assign({}, d.data(), {id:d.id})).sort((a,b) => (b.dibuat||"").localeCompare(a.dibuat||""));
-    S.loaded = true; render();
-  }, () => { clearTimeout(timer); $("hariList").innerHTML = `<p class="note">Koneksi ke data terputus. Buka ulang halaman ini.</p>`; });
-})();
+setInterval(() => { if(S.loaded && S.tab !== "baru" && !document.querySelector(".modal.open")) load(true); }, 60000);
+document.addEventListener("visibilitychange", () => { if(!document.hidden && S.loaded) load(true); });
+S.pin = store.get("sewaPin");
+if(!/^https:\/\/script\.google\.com\//.test(API_URL)) $("hariList").innerHTML = `<p class="note">${esc(errMsg({code:"nourl"}))}</p>`;
+else if(!S.pin) askPin(false);
+else load();
 }
 </script>
 </body>
